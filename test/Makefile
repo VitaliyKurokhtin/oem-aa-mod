@@ -64,7 +64,7 @@ HUD_DIR       := ../mazda/patches/blmjciaapa/hud
 HOST_CXXFLAGS := -std=gnu++11 -O2 -Wall -Wextra -I$(HUD_DIR) -I../mazda/patches
 
 BUILD := build
-TOOLS := gsi_test lane_test nav16_test config_test merge_syncbit_test
+TOOLS := gsi_test lane_test nav16_test config_test merge_syncbit_test ap_spawn_test
 BINS  := $(addprefix $(BUILD)/,$(TOOLS))
 
 .PHONY: all clean $(TOOLS)
@@ -90,6 +90,10 @@ $(BUILD)/config_test: config_test.cpp | $(BUILD)
 # its HUD hooks using mock downstream setters.
 $(BUILD)/merge_syncbit_test: merge_syncbit_test.cpp | $(BUILD)
 	$(HOST_CXX) $(HOST_CXXFLAGS) $< -ldl -o $@
+
+# ap_spawn_test is a HOST binary exercising common/ap_spawn.h (aa_ap_script start).
+$(BUILD)/ap_spawn_test: ap_spawn_test.cpp ../mazda/patches/common/ap_spawn.h | $(BUILD)
+	$(HOST_CXX) $(HOST_CXXFLAGS) $< -o $@
 
 # Convenience: `make gsi_test` builds build/gsi_test.
 $(TOOLS): %: $(BUILD)/%
