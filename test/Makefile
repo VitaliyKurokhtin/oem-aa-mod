@@ -91,7 +91,7 @@ $(BUILD)/config_test: config_test.cpp | $(BUILD)
 $(BUILD)/merge_syncbit_test: merge_syncbit_test.cpp | $(BUILD)
 	$(HOST_CXX) $(HOST_CXXFLAGS) $< -ldl -o $@
 
-# ap_spawn_test is a HOST binary exercising common/ap_spawn.h (aa_ap_script start).
+# ap_spawn_test is a HOST binary exercising common/ap_spawn.h (built-in radio AP start).
 $(BUILD)/ap_spawn_test: ap_spawn_test.cpp ../mazda/patches/common/ap_spawn.h | $(BUILD)
 	$(HOST_CXX) $(HOST_CXXFLAGS) $< -o $@
 

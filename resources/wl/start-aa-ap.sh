@@ -1,24 +1,33 @@
 #!/bin/sh
-# start-aa-ap.sh — start the 5 GHz AP on wlan1 for wireless Android Auto,
-# once at boot, and keep it up for the whole drive.
+# start-aa-ap.sh — start the AP for wireless Android Auto, once at boot, and
+# keep it up for the whole drive. Two setups, chosen by aa_iface in
+# libpatch.conf:
 #
-# hostapd runs from /tmp/aa-hostapd-wlan1.conf, which libpatch-aap_service
-# writes from libpatch.conf when aap_service loads, so the AP matches what the
-# phone is told over Bluetooth. Run as a one-shot sm service that depends on
-# the Wi-Fi driver service (load_wlan1) and on aap_service; see
-# sm.conf.snippet. The wait for the file below covers running it by hand.
+# 1. USB adapter (aa_iface = wlan1, default): 5 GHz, e.g. aa_channel = 36.
+#    Runs as a one-shot sm service that depends on the Wi-Fi driver service
+#    (load_wlan1) and on aap_service; see sm.conf.snippet. While the unit is
+#    woken without ignition the USB hub is powered down, so the script waits
+#    for the hub and the adapter.
 #
-# NMS is not involved, so the built-in radio (wlan0) is untouched. The unit
-# may run its own hostapd too (OEM Wi-Fi, wireless CarPlay), so hostapd is
-# always matched by its config path in /proc/<pid>/cmdline, never by name.
+# 2. Built-in radio (aa_iface = wlan0, no USB adapter): 2.4 GHz only, so set
+#    aa_channel to 1..11 (6 is a good start; hostapd then uses hw_mode=g).
+#    libpatch-aap_service starts this script itself when aap_service loads, so
+#    no sm.conf service is needed (one would also be harmless: see the lock
+#    below). The unit's own Wi-Fi must not use the radio: turn the car's Wi-Fi
+#    hotspot / Wi-Fi off in the car settings. If wpa_supplicant or a hostapd
+#    that is not ours is running, the script leaves the radio alone and logs
+#    why. Bluetooth shares the 2.4 GHz band on this chip, so a call or a
+#    pairing can briefly disturb the video.
 #
-# Built-in radio (aa_iface = wlan0, 2.4 GHz, no USB adapter): the interface is
-# taken from aa_iface in libpatch.conf, so the same script serves both setups.
-# On the built-in radio it does not wait for a USB hub, and it backs off if the
-# unit's own Wi-Fi (wpa_supplicant, or a hostapd that is not ours) already uses
-# the radio. libpatch-aap_service can start it itself (aa_ap_script), so no
-# sm.conf service is needed; it is then also restarted with aap_service, which
-# is why every step below is idempotent.
+# hostapd runs from /tmp/aa-hostapd-wlan1.conf (the name is historical; it is
+# used for both setups), which libpatch-aap_service writes from libpatch.conf
+# when aap_service loads, so the AP matches what the phone is told over
+# Bluetooth. The wait for the file below covers running it by hand.
+#
+# NMS is not involved. The unit may run its own hostapd too (OEM Wi-Fi,
+# wireless CarPlay), so hostapd is always matched by its config path in
+# /proc/<pid>/cmdline, never by name. Every step is idempotent, because
+# aap_service starts the script again whenever it restarts.
 
 HERE=$(dirname "$(readlink -f "$0")")
 # libpatch.conf and the helpers: next to this script (MZD Tweaks layout), else
@@ -26,21 +35,25 @@ HERE=$(dirname "$(readlink -f "$0")")
 if [ -n "${AAW_DIR:-}" ]; then TOOLS_DIR=$AAW_DIR
 elif [ -f "$HERE/aaw_listend" ]; then TOOLS_DIR=$HERE
 else TOOLS_DIR=/data_persist/oem-aa-mod; fi
-# wireless.conf (package-owned AP keys, read by the shims before libpatch.conf)
-# is what the helpers get when present: aaw_handler needs only the aa_* keys.
 if [ -n "${AA_CONF_LP:-}" ]; then CONF_LP=$AA_CONF_LP
-elif [ -f "$HERE/wireless.conf" ]; then CONF_LP=$HERE/wireless.conf
 elif [ -f "$HERE/libpatch.conf" ]; then CONF_LP=$HERE/libpatch.conf
 else CONF_LP=/data_persist/oem-aa-mod/libpatch.conf; fi
-# aa_iface: AA_IFACE, else the last aa_iface line (wireless.conf, then
-# libpatch.conf, so a user override wins, as in the shims), else wlan1.
-IFACE=${AA_IFACE:-$(cat "$HERE/wireless.conf" "$CONF_LP" "$HERE/libpatch.conf" 2>/dev/null | sed -n 's/^[[:space:]]*aa_iface[[:space:]]*=[[:space:]]*\([A-Za-z0-9_.-]*\).*/\1/p' | tail -n 1)}
+# aa_iface: AA_IFACE, else the last aa_iface line of libpatch.conf, else wlan1.
+# The key is case-insensitive and blanks around it are ignored, as in the shims.
+IFACE=${AA_IFACE:-$(awk -F= '
+    { k = tolower($1); gsub(/[ \t]/, "", k) }
+    k == "aa_iface" { v = $2; sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v); r = v }
+    END { print r }' "$CONF_LP" 2>/dev/null)}
+case "$IFACE" in
+    *[!A-Za-z0-9_.-]*) log_early="ignoring invalid aa_iface '$IFACE'"; IFACE= ;;
+esac
 [ -n "$IFACE" ] || IFACE=wlan1
 AP_IP=192.168.53.1
 CONF=/tmp/aa-hostapd-wlan1.conf
 DHCP=/tmp/aa-udhcpd.conf
 LEASES=/tmp/aa-udhcpd.leases     # udhcpd's default /var/lib/misc/ does not exist here
 log() { echo "start-aa-ap: $*"; }
+[ -n "${log_early:-}" ] && log "$log_early"
 
 
 # ---- per-boot breadcrumb -----------------------------------------------------
@@ -51,6 +64,13 @@ log() { echo "start-aa-ap: $*"; }
 # write its own line to the same file; if that line is present and this one is
 # missing, aap_service never came up.
 BOOTLOG=${BOOTLOG:-/data_persist/log/aaw-boot.log}
+BOOTLOG_DIR=$(dirname "$BOOTLOG")
+# /data_persist/log is an OEM directory and always exists; it is never created
+# here. If it is missing, say so and keep the AP going without the breadcrumb.
+if [ ! -d "$BOOTLOG_DIR" ]; then
+    log "ERROR: $BOOTLOG_DIR does not exist — no boot breadcrumb this time"
+    BOOTLOG=
+fi
 BOOT_ID=$(cut -c1-8 /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ -z "$BOOT_ID" ] && BOOT_ID=noid
 
@@ -74,8 +94,9 @@ bc_common() {
 
 # On a failing boot, keep the relevant dmesg lines (bounded, keyed to the boot).
 bc_dmesg() {
+    [ -n "$BOOTLOG" ] || return 0
     dmesg 2>/dev/null | grep -iE 'usb|hub|8812|rtl87|rt2800|wlan' | tail -40 \
-        >> "/data_persist/log/aaw-boot-$BOOT_ID.dmesg" 2>/dev/null
+        >> "$BOOTLOG_DIR/aaw-boot-$BOOT_ID.dmesg" 2>/dev/null
 }
 
 # Is the external USB hub powered and enumerated? Every USB device sits behind
@@ -96,7 +117,8 @@ RESULT=started-unexpected-exit    # updated as the script progresses
 WAIT_CONF=0; WAIT_IFACE=0; HOSTAPD_TRIES=0; HOSTAPD_ERR=-; HUB_AT=never
 
 breadcrumb() {
-    mkdir -p "$(dirname "$BOOTLOG")" 2>/dev/null
+    [ -n "$LOCKED" ] && rm -rf "$LOCK"
+    [ -n "$BOOTLOG" ] || return 0
     bc_common
     hp=no; for pid in $(pidof hostapd 2>/dev/null); do
         tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "$CONF" && hp=yes
@@ -113,8 +135,28 @@ breadcrumb() {
          "hostapderr=$HOSTAPD_ERR udhcpd=$dp listend=$lp result=$RESULT" >> "$BOOTLOG" 2>/dev/null
     [ "$RESULT" = ap-up ] || bc_dmesg
 }
+# One instance at a time: on the built-in radio aap_service starts the script,
+# and an sm.conf service or an aap_service restart may start it again while the
+# first one is still waiting. mkdir is atomic; a lock left by a dead instance
+# is taken over.
+LOCK=/tmp/aa-ap-start.lock
+LOCKED=
+if ! mkdir "$LOCK" 2>/dev/null; then
+    other=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+        log "another start-aa-ap.sh (pid $other) is running — nothing to do"
+        exit 0
+    fi
+    rm -rf "$LOCK"
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        log "another start-aa-ap.sh took the lock — nothing to do"
+        exit 0
+    fi
+fi
+echo $$ > "$LOCK/pid"
+LOCKED=1
 trap breadcrumb EXIT
-log "boot id $BOOT_ID (breadcrumb -> $BOOTLOG)"
+log "boot id $BOOT_ID (breadcrumb -> ${BOOTLOG:-none})"
 
 # Is our hostapd (the one serving $CONF) running?
 our_hostapd_running() {
@@ -260,21 +302,26 @@ fi
 # aaw_handler for it. Skipped if not installed; the AP still comes up.
 LISTEND=$TOOLS_DIR/aaw_listend
 HANDLER=$TOOLS_DIR/aaw_handler
-# Installers that cannot set the executable bit (MZD Tweaks installs files 0644)
-# get runnable copies in RAM; /tmp is not mounted noexec on the unit.
-if [ -f "$LISTEND" ] && [ -f "$HANDLER" ] && { [ ! -x "$LISTEND" ] || [ ! -x "$HANDLER" ]; }; then
-    mkdir -p /tmp/aaw && cp "$LISTEND" "$HANDLER" /tmp/aaw/ && chmod 755 /tmp/aaw/aaw_listend /tmp/aaw/aaw_handler \
-        && LISTEND=/tmp/aaw/aaw_listend && HANDLER=/tmp/aaw/aaw_handler
-fi
 # The dongle re-probe script unbinds a USB device; it has no meaning for the
 # built-in radio, so recovery stays off there.
 [ "$BUILTIN" = 1 ] && AAW_RESET=${AAW_RESET:-/nonexistent-builtin-radio} && export AAW_RESET
-if [ -x "$LISTEND" ] && [ -x "$HANDLER" ]; then
-    if pidof aaw_listend >/dev/null 2>&1; then
-        log "aaw_listend already running"
-    else
+if pidof aaw_listend >/dev/null 2>&1; then
+    # Checked first: copying over a running /tmp/aaw/aaw_listend would fail
+    # with "Text file busy".
+    log "aaw_listend already running"
+elif [ -f "$LISTEND" ] && [ -f "$HANDLER" ]; then
+    # Installers that cannot set the executable bit (MZD Tweaks installs files
+    # 0644) get runnable copies in RAM; /tmp is not mounted noexec on the unit.
+    if [ ! -x "$LISTEND" ] || [ ! -x "$HANDLER" ]; then
+        mkdir -p /tmp/aaw && cp "$LISTEND" "$HANDLER" /tmp/aaw/ \
+            && chmod 755 /tmp/aaw/aaw_listend /tmp/aaw/aaw_handler \
+            && LISTEND=/tmp/aaw/aaw_listend && HANDLER=/tmp/aaw/aaw_handler
+    fi
+    if [ -x "$LISTEND" ] && [ -x "$HANDLER" ]; then
         AAW_HANDLER="$HANDLER" AAW_IFACE="$IFACE" "$LISTEND" "$CONF_LP" >/tmp/aaw_listend.log 2>&1 &
         log "aaw_listend started (pid $!) — log: /tmp/aaw_listend.log"
+    else
+        log "ERROR: could not make aaw_listend/aaw_handler runnable — skipping auto-spawn"
     fi
 else
     log "aaw_listend/aaw_handler not in $TOOLS_DIR — skipping auto-spawn"

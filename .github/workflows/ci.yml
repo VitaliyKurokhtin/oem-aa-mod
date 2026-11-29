@@ -24,8 +24,9 @@ concurrency:
 jobs:
   # Host self-tests — pure g++ builds that run on the runner itself, so
   # this job needs no cross toolchain and reports independently of the
-  # (slower) ARM build job. Only nav16_test qualifies: gsi_test/lane_test
-  # are on-device ARM tools (lane_test also needs a local-only dbus header).
+  # (slower) ARM build job. nav16_test, config_test and ap_spawn_test
+  # qualify: gsi_test/lane_test are on-device ARM tools (lane_test also needs
+  # a local-only dbus header).
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,6 +51,12 @@ jobs:
 
       - name: Run merge_syncbit_test
         run: ./test/build/merge_syncbit_test
+
+      - name: Build ap_spawn_test (host g++)
+        run: make -C test ap_spawn_test
+
+      - name: Run ap_spawn_test
+        run: ./test/build/ap_spawn_test
 
   build:
     runs-on: ubuntu-latest

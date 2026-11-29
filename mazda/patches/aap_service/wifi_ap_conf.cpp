@@ -362,22 +362,52 @@ void install_transinfo_hook()
     LOGE("trans-info: 0.0.0.0 accepted");
 }
 
-// ---- AP start script (built-in radio setup) ---------------------------------
-// With aa_ap_script set, aap_service starts the AP script itself right after
-// writing hostapd.conf, so no extra sm.conf service is needed. The script runs
-// fully detached (double fork, own session, own stdio, no inherited fds) and
-// with a clean environment: no LD_PRELOAD, so hostapd, udhcpd and the helpers
-// never load this shim. Only async-signal-safe calls run between fork and
-// exec. The script must be idempotent: an aap_service restart starts it again.
+// ---- AP start script (built-in radio) ---------------------------------------
+// A USB Wi-Fi adapter has a driver service in sm.conf, and start-aa-ap.sh runs
+// as a one-shot sm service after it (sm.conf.snippet). The built-in radio
+// (aa_iface = wlan0) has no driver service to wait for, so aap_service starts
+// the script itself right after writing hostapd.conf and no sm.conf entry is
+// needed. There is no config key for this: the interface decides.
+//
+// The script is looked up next to this shim (MZD Tweaks layout), then in
+// /data_persist/wl/ (the layout in docs/installation.md). It runs fully
+// detached (double fork, own session, default signal handling, own stdio, no
+// inherited fds) and with a clean environment: no LD_PRELOAD, so hostapd,
+// udhcpd and the helpers never load this shim. The script is idempotent and
+// takes a lock, so an aap_service restart or an extra sm.conf service is safe.
+constexpr const char *kApScriptName     = "start-aa-ap.sh";
+constexpr const char *kApScriptFallback = "/data_persist/wl/start-aa-ap.sh";
+constexpr const char *kApScriptLog      = "/tmp/aa-ap-start.log";
+
+bool aa_iface_is_builtin()
+{
+    return strcmp(libpatch_config::aa_iface(), "wlan0") == 0;
+}
+
 void spawn_ap_script()
 {
-    const char *script = libpatch_config::aa_ap_script();
-    if (!script || !script[0]) return;
-    if (ap_spawn::start_detached(script, "/tmp/aa-ap-start.log") < 0) {
-        LOGE("ap-script: %s not started (missing, unreadable or fork failed)", script);
+    if (!aa_iface_is_builtin()) {
+        return;   // USB adapter: the sm.conf service starts the script
+    }
+    char path[PATH_MAX];
+    const char *script = nullptr;
+    if (libpatch_config::find_sibling_file(reinterpret_cast<const void *>(&spawn_ap_script),
+                                           kApScriptName, path, sizeof(path)) &&
+        access(path, R_OK) == 0) {
+        script = path;
+    } else if (access(kApScriptFallback, R_OK) == 0) {
+        script = kApScriptFallback;
+    }
+    if (!script) {
+        LOGE("ap-script: built-in %s, but %s is neither next to the shim nor at %s",
+             libpatch_config::aa_iface(), kApScriptName, kApScriptFallback);
         return;
     }
-    LOGE("ap-script: started %s (log /tmp/aa-ap-start.log)", script);
+    if (ap_spawn::start_detached(script, kApScriptLog) < 0) {
+        LOGE("ap-script: %s not started (unreadable or fork failed)", script);
+        return;
+    }
+    LOGE("ap-script: started %s (log %s)", script, kApScriptLog);
 }
 
 __attribute__((constructor))

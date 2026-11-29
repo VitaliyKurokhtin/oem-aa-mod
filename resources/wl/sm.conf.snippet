@@ -1,6 +1,12 @@
 <!-- ============================================================================
-     start_aa_ap: boot service for wireless Android Auto. Starts the 5 GHz AP
-     on wlan1 (hostapd, udhcpd, firewall rule) and aaw_listend.
+     start_aa_ap: boot service for wireless Android Auto with a USB Wi-Fi
+     adapter. Starts the 5 GHz AP on wlan1 (hostapd, udhcpd, firewall rule)
+     and aaw_listend.
+
+     Built-in radio (aa_iface = wlan0, 2.4 GHz, no adapter): do NOT add this
+     service. libpatch-aap_service.so starts start-aa-ap.sh itself when
+     aap_service loads (see docs/installation.md). Turn the car's own Wi-Fi /
+     hotspot off in the car settings, or the script leaves the radio alone.
 
      Paste it inside <services>...</services> of the service manifest the unit
      boots: /jci/sm/sm.conf, or /jci/sm/sm_WCP.conf on units that boot that one
