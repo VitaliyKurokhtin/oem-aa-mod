@@ -96,6 +96,7 @@ int   AudioManager_IsAAMediaInFocus(void *self);
 int   AudioManager_IsAAMediaInPlaying(void *self);
 int   RaceAap_SendTouchInput(void *self, AAP_TouchEvent *evt);
 int   RaceAap_SendKeyInput(void *self, AAP_KeyEvent *evt);
+int   RaceAap_BtPairingReqCb(void *user, void *evt);
 
 // Runtime address of AudioManager::SendReplyRequestFocus inside the mapped
 // blmjciaapa.so — the OEM method that grants the guidance audio-focus reply.
@@ -135,6 +136,7 @@ void *AudioManager_SendReplyRequestFocus_addr(void);
 void       *AapConnectionManager_instance(void);
 const char *AapConnectionManager_dev_name(void *cm);
 int         AapConnectionManager_connect_mode(void *cm);
+int         AapConnectionManager_dialog_state(void *cm);
 void        AapConnectionManager_NotifyBtPairingResult(void *cm, int result);
 void        AapConnectionManager_ActivateAapSession(void *cm);
 

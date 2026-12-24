@@ -28,7 +28,12 @@
 // D-Bus basic type codes (dbus-protocol.h). Only the ones we marshal.
 #define DBUS_TYPE_BYTE   ((int)'y')   // 121
 #define DBUS_TYPE_INT32  ((int)'i')   // 105
+#define DBUS_TYPE_UINT32 ((int)'u')   // 117
 #define DBUS_TYPE_STRING ((int)'s')   // 115
+#define DBUS_TYPE_STRUCT ((int)'r')   // 114
+
+// D-Bus message types (dbus-protocol.h).
+#define DBUS_MESSAGE_TYPE_METHOD_RETURN 2
 
 // DBusWatch readiness flags (dbus-connection.h).
 #define DBUS_WATCH_READABLE (1u << 0)
@@ -76,16 +81,23 @@ void *dbus_connection_open_private(const char *address, void *error);
 DBusBool dbus_bus_register(void *conn, void *error);
 void  dbus_connection_set_exit_on_disconnect(void *conn, DBusBool enabled);
 DBusBool dbus_connection_get_is_connected(void *conn);
+DBusBool dbus_connection_read_write(void *conn, int timeout_milliseconds);
 void  dbus_connection_close(void *conn);
 void  dbus_connection_unref(void *conn);
 
 // Signal build + send.
 void *dbus_message_new_signal(const char *path, const char *iface,
                               const char *member);
+void *dbus_message_new_method_call(const char *destination, const char *path,
+                                   const char *iface, const char *method);
 void  dbus_message_iter_init_append(void *msg, DBusMessageIter *iter);
 DBusBool dbus_message_iter_append_basic(DBusMessageIter *iter, int type,
                                         const void *value);
 DBusBool dbus_connection_send(void *conn, void *msg, uint32_t *serial);
+void *dbus_connection_send_with_reply_and_block(void *conn, void *msg,
+                                                int timeout_milliseconds,
+                                                void *error);
+int   dbus_message_get_type(void *msg);
 void  dbus_connection_flush(void *conn);
 void  dbus_message_unref(void *msg);
 
@@ -108,5 +120,7 @@ DBusBool dbus_message_is_signal(void *msg, const char *iface,
 DBusBool dbus_message_iter_init(void *msg, DBusMessageIter *iter);
 int  dbus_message_iter_get_arg_type(DBusMessageIter *iter);
 void dbus_message_iter_get_basic(DBusMessageIter *iter, void *value);
+void dbus_message_iter_recurse(DBusMessageIter *iter, DBusMessageIter *sub);
+DBusBool dbus_message_iter_next(DBusMessageIter *iter);
 
 #endif  // LIBPATCH_BLMJCIAAPA_LIBDBUS_H

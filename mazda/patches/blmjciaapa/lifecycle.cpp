@@ -331,6 +331,8 @@ int aap_destroy_session(void *handle)
                 LOGD("play/pause watcher stopped");
             }
 
+            bt16pair_pre_aap_destroy_session();
+
 #if defined(DEBUG) && BLMJCIAAPA_ENABLE_NAVI_MONITOR
             LOGD("aap_destroy_session: stopping navi dbus-monitor");
             navi_monitor_pre_aap_destroy_session();
