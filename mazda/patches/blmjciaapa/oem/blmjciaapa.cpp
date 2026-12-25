@@ -9,6 +9,10 @@
 // An unresolved target (blmjciaapa.so not mapped — i.e. not the
 // {L_jciAAPA} PID) degrades to a benign failure value.
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #define LOG_TAG "BLMJCIAAPA"
 #include "../log.h"
 
@@ -43,6 +47,8 @@ constexpr uintptr_t AudioManager_IsAAMediaInPlaying = 0x000ac3f8;
 constexpr uintptr_t RaceAap_SendTouchInput        = 0x0008e3a8;
 //   _ZN7RaceAap12SendKeyInputEP12AAP_KeyEvent
 constexpr uintptr_t RaceAap_SendKeyInput          = 0x0008e534;
+//   _ZN7RaceAap14BtPairingReqCbEPvP18AAP_BtPairReqEvent
+constexpr uintptr_t RaceAap_BtPairingReqCb        = 0x0008bb60;
 //   _ZN12AudioManager21SendReplyRequestFocusE14AAP_StreamType17AAP_StreamRequest
 constexpr uintptr_t AudioManager_SendReplyRequestFocus = 0x000a6f40;
 //   _ZN20AapConnectionManager21NotifyBtPairingResultE12true_false_t
@@ -67,25 +73,47 @@ constexpr uintptr_t AapConnectionManager_ActivateAapSession    = 0x00078db4;
 //     comes) -> 3 once ActivateAapSession runs. This is the field the
 //     decompile calls "this+0x254"; it is NOT at +0x25c at runtime (that
 //     tail of the object is dead space). Re-verify after any OEM update.
+constexpr uintptr_t AapConnectionManager_DialogState = 0x3c;   // int     0=none 1=StopForSetup 2=FirstDialog 3=NoVideoSinkSetup
 constexpr uintptr_t AapConnectionManager_DevName     = 0x54;   // char[]  USB device name
 constexpr uintptr_t AapConnectionManager_ConnectMode = 0xdc;   // int     0=idle 2=pending-pair 3=activated
 } // namespace off
 
 // Load bias of the already-mapped blmjciaapa.so: address of the
 // exported anchor minus its file offset. 0 until resolved (or if
-// blmjciaapa.so isn't mapped). Retries until it succeeds — the BLM's
-// AapProc singleton may not be up on the earliest calls, but the
-// library itself is mapped for the whole {L_jciAAPA} PID lifetime, so
-// once non-zero the bias never changes.
+// blmjciaapa.so isn't mapped or does not match FW 74.00.324A).
+// Retries until it succeeds — the BLM's AapProc singleton may not be
+// up on the earliest calls, but the library itself is mapped for the
+// whole {L_jciAAPA} PID lifetime, so once non-zero the bias never
+// changes. On a firmware offset mismatch, latches checked_mismatch so
+// all offset-based thunks degrade cleanly without crashing.
 uintptr_t blm_base()
 {
 	static uintptr_t base = 0;
-	if (base == 0) {
+	static bool checked_mismatch = false;
+	if (base == 0 && !checked_mismatch) {
 		void *handle = dlopen("/jci/aapa/blmjciaapa.so",
 		                      RTLD_NOW | RTLD_NOLOAD);
 		void *sym = handle ? dlsym(handle, "GetServiceInterfaces")
 		                   : nullptr;
+		if (handle) dlclose(handle);
 		if (sym) {
+			Dl_info dli;
+			if (dladdr(sym, &dli) != 0 && dli.dli_fbase != nullptr) {
+				uintptr_t actual_off = reinterpret_cast<uintptr_t>(sym)
+				                     - reinterpret_cast<uintptr_t>(dli.dli_fbase);
+				if (actual_off != off::GetServiceInterfaces) {
+					checked_mismatch = true;
+					LOGE("oem: blmjciaapa.so anchor offset mismatch "
+					     "(got 0x%lx, expected 0x%lx) — disabling offset thunks",
+					     static_cast<unsigned long>(actual_off),
+					     static_cast<unsigned long>(off::GetServiceInterfaces));
+					return 0;
+				}
+			} else {
+				checked_mismatch = true;
+				LOGE("oem: dladdr(GetServiceInterfaces) failed — disabling offset thunks");
+				return 0;
+			}
 			base = reinterpret_cast<uintptr_t>(sym)
 			       - off::GetServiceInterfaces;
 		} else {
@@ -171,6 +199,8 @@ BLM_THUNK(int,    RaceAap_SendTouchInput,
           (void *self, AAP_TouchEvent *evt), (self, evt), -1)
 BLM_THUNK(int,    RaceAap_SendKeyInput,
           (void *self, AAP_KeyEvent *evt), (self, evt), -1)
+BLM_THUNK(int,    RaceAap_BtPairingReqCb,
+          (void *user, void *evt), (user, evt), -1)
 BLM_THUNK_VOID(AapConnectionManager_NotifyBtPairingResult,
                (void *self, int result), (self, result))
 BLM_THUNK_VOID(AapConnectionManager_ActivateAapSession,
@@ -180,6 +210,8 @@ BLM_FIELD_PTR(char, AapConnectionManager_dev_name,
               off::AapConnectionManager_DevName)
 BLM_FIELD(int, AapConnectionManager_connect_mode,
           off::AapConnectionManager_ConnectMode, -1)
+BLM_FIELD(int, AapConnectionManager_dialog_state,
+          off::AapConnectionManager_DialogState, -1)
 
 // Address (not a forward) of AudioManager::SendReplyRequestFocus, for the
 // audio head pre-open's entry detour. Same anchor-and-offset resolution as

@@ -41,6 +41,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <sched.h>
+#include <unistd.h>
 
 namespace {
 
@@ -229,31 +230,40 @@ void sender_teardown()
 void *sender_main(void *)
 {
     if (!sender_setup()) {
+        g_active.store(false, std::memory_order_release);
         sender_teardown();
         LOGD("svcnavi sender: setup did not complete; thread exiting");
         return nullptr;
     }
 
-    g_active.store(true, std::memory_order_release);
     LOGD("svcnavi sender: HUD plumbing ready");
 
     uint32_t last_processed = 0;
 
     while (!g_stop.load(std::memory_order_relaxed)) {
-        NaviSnapshot snap;
-        uint32_t s1, s2;
-        for (;;) {
-            s1 = g_seq.load(std::memory_order_acquire);
-            if (s1 & 1u) { sched_yield(); continue; }
-            std::memcpy(&snap, &g_snapshot, sizeof(snap));
-            std::atomic_thread_fence(std::memory_order_acquire);
-            s2 = g_seq.load(std::memory_order_relaxed);
-            if (s1 == s2) break;
-        }
+        if (g_seq.load(std::memory_order_acquire) != last_processed) {
+            // Brief 15 ms coalesce so back-to-back next_turn + distance + lanes
+            // (and Google Maps' <1 ms 0x8006 + 0x8007 bursts) merge into one
+            // atomic GuidanceChangedForHUD signal instead of hitting
+            // svcjcinavi's 8 ms guidance-mutex timedlock.
+            usleep(15 * 1000);
+            if (g_stop.load(std::memory_order_relaxed)) break;
 
-        if (s2 != last_processed) {
-            send_one(snap);
-            last_processed = s2;
+            NaviSnapshot snap;
+            uint32_t s1, s2;
+            for (;;) {
+                s1 = g_seq.load(std::memory_order_acquire);
+                if (s1 & 1u) { sched_yield(); continue; }
+                std::memcpy(&snap, &g_snapshot, sizeof(snap));
+                std::atomic_thread_fence(std::memory_order_acquire);
+                s2 = g_seq.load(std::memory_order_relaxed);
+                if (s1 == s2) break;
+            }
+
+            if (s2 != last_processed) {
+                send_one(snap);
+                last_processed = s2;
+            }
         }
 
         std::unique_lock<std::mutex> lk(g_cv_mu);
@@ -298,10 +308,17 @@ void svcnavi_tx_start(void)
         return;
     }
 
+    // Reset stale snapshot/sequence from any prior session BEFORE spawning so
+    // reconnecting with no active route never resurrects a ghost maneuver, and
+    // enable producer staging immediately so early frames during D-Bus connect
+    // are not dropped.
+    std::memset(&g_snapshot, 0, sizeof(g_snapshot));
+    g_seq.store(0, std::memory_order_release);
     g_stop.store(false, std::memory_order_release);
-    g_active.store(false, std::memory_order_release);
+    g_active.store(true, std::memory_order_release);
 
     if (preload_thread_create(&g_sender_thread, sender_main, nullptr) != 0) {
+        g_active.store(false, std::memory_order_release);
         LOGC("svcnavi_tx_start: failed to spawn sender thread");
         return;
     }
@@ -315,13 +332,15 @@ void svcnavi_tx_stop(void)
         return;
     }
 
+    g_active.store(false, std::memory_order_release);
     g_stop.store(true, std::memory_order_release);
     g_cv.notify_all();
 
     pthread_join(g_sender_thread, nullptr);
+    std::memset(&g_snapshot, 0, sizeof(g_snapshot));
+    g_seq.store(0, std::memory_order_release);
     g_sender_thread_up = false;
     g_sender_thread    = 0;
-    g_active.store(false, std::memory_order_release);
     LOGD("svcnavi_tx_stop: sender thread stopped, connection released");
 }
 
